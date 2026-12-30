@@ -1,7 +1,5 @@
 import type { OllamaModel } from '../types'
 
-export const CLOUD_CATALOG = 'https://ollama.com/api/tags'
-
 const families: Record<string, string> = { clef: 'clef', deepseek: 'DeepSeek', glm: 'GLM', 'gpt-oss': 'GPT-OSS', mimo: 'MiMo', minimax: 'MiniMax' }
 
 export function displayName(model: string): string {
@@ -20,8 +18,10 @@ export function isChatModel(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes('tools') && !capabilities.includes('decision')
 }
 
+// Ollama trims the tag and ignores its case. A local alias of a cloud model
+// has an ordinary name, and only its remote host gives it away.
 export function isCloudModel(name: string, remoteHost?: string): boolean {
-  return Boolean(remoteHost) || /[:-]cloud$/.test(name)
+  return Boolean(remoteHost) || /[:-]\s*cloud\s*$/i.test(name)
 }
 
 // Bare names and :latest identify the same Ollama tag. No other suffix is
@@ -79,20 +79,14 @@ export function modelOptions(models: Choice[], selected?: string, showVersions =
   return options
 }
 
-// A local daemon may list only names. The hosted catalog also supplies
-// capabilities, so it can exclude non-chat models before selection.
-export function tagModels(text: string, cloud: boolean): OllamaModel[] {
-  type Tag = { name: string; capabilities?: string[]; remote_host?: string; details?: { context_length?: number } }
+// The local daemon also lists the cloud models it can forward to.
+export function tagModels(text: string): OllamaModel[] {
+  type Tag = { name: string; capabilities?: string[]; remote_host?: string }
   const { models } = JSON.parse(text) as { models?: Tag[] }
   if (!Array.isArray(models) || models.some(row => !row || typeof row.name !== 'string' || !row.name.trim() ||
-      ((cloud || row.capabilities !== undefined) && !Array.isArray(row.capabilities)))) throw new Error('Ollama returned an invalid model list.')
-  return models.flatMap(row => {
-    if (row.capabilities && !isChatModel(row.capabilities)) return []
-    const name = cloud && !isCloudModel(row.name) ? row.name + (row.name.includes(':') ? '-cloud' : ':cloud') : row.name
-    const isCloud = cloud || isCloudModel(name, row.remote_host)
-    const length = row.details?.context_length
-    return [{ name, isCloud, contextLength: isCloud && Number.isSafeInteger(length) && length! > 0 ? length! : 0, efforts: [] }]
-  })
+      (row.capabilities !== undefined && !Array.isArray(row.capabilities)))) throw new Error('Ollama returned an invalid model list.')
+  return models.filter(row => !isCloudModel(row.name, row.remote_host) && (!row.capabilities || isChatModel(row.capabilities)))
+    .map(({ name }) => ({ name, isCloud: false, contextLength: 0, efforts: [] }))
 }
 
 export function mergeModels(preferred: OllamaModel[], fallback: OllamaModel[]): OllamaModel[] {

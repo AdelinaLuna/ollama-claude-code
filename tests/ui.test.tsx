@@ -100,8 +100,8 @@ test('only the live Full chat replaces Claude’s welcome model and plan', async
   expect(f.writes).toEqual([])
   expect(await ui.find({ type: 'Text', text: '~/project' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Opus|Claude Ultra/ })).toBeUndefined()
-  await command($, 'model kimi-k3.1-pro:cloud')
-  expect(await ui.find({ type: 'Text', text: 'Kimi K3.1 Pro · Ollama Cloud' })).toBeDefined()
+  await command($, 'model qwen3.5:4b')
+  expect(await ui.find({ type: 'Text', text: 'Qwen3.5 (4b) · Ollama' })).toBeDefined()
   for (const props of [{ ...header, isLive: false }, { ...header, agent: 'worker' }]) {
     await ui.redraw(props)
     expect(await ui.find({ type: 'Text', text: 'Opus 5.5' })).toBeDefined()
@@ -160,10 +160,28 @@ test('a reload keeps the unedited chat Off when another chat changed the default
   expect(f.writes).toEqual([])
   const ui = await mount($)
   await ui.press({ key: 'settings' })
-  expect((await ui.find({ key: 'model' }))?.props.value).toBe('kimi-k3.1-pro:cloud')
-  await command($, 'full')
-  expect((await ui.find({ key: 'model' }))?.props.value).toBe('kimi-k3.1-pro:cloud')
+  expect((await ui.find({ key: 'model' }))?.props).toMatchObject({ value: '', options: [{ value: '', label: 'Choose model' }] })
+  await command($, 'model second')
+  expect((await ui.find({ key: 'model' }))?.props.value).toBe('second')
   await ui.unmount()
+})
+
+test('a mode cannot be turned on before a local model is chosen', async ($, on) => {
+  const seed = { enabled: false, mode: 'subagent' as const, model: null }
+  const f = setup(on, { ...initial, preferences: seed })
+  f.values.set('preferences:ui-test', { version: 2, value: seed })
+  for (const mode of ['full', 'subagent']) {
+    expect(await command($, mode)).toMatchObject({ exitCode: 1, text: expect.stringContaining('Choose a local model') })
+  }
+  f.http(() => reply({ capabilities: ['tools'], remote_host: 'https://ollama.com:443' }))
+  for (const model of ['kimi:cloud', 'alias']) {
+    expect(await command($, `model ${model}`)).toMatchObject({ exitCode: 1, text: expect.stringContaining('Ollama Cloud') })
+  }
+  expect(f.writes).toEqual([])
+  expect(f.state().preferences).toEqual(seed)
+  f.http(() => reply())
+  await command($, 'model second')
+  expect(f.state().preferences).toMatchObject({ enabled: true, mode: 'full', model: 'second' })
 })
 
 test('Full uses the client classifier and leaves telemetry, optional traffic and connectors alone', async ($, on) => {
@@ -306,7 +324,7 @@ test('a failed model write cannot switch an Off chat to Full', async ($, on) => 
 })
 
 test('Full checks only the selected local model and keeps effort across picker refreshes', async ($, on) => {
-  const endpoint = 'http://check-selection:11434'
+  const endpoint = 'http://localhost:11501'
   const f = setup(on, { ...initial, endpoint, models: [] })
   const checked: string[] = []
   let listed = true
@@ -361,7 +379,7 @@ test('Full checks only the selected local model and keeps effort across picker r
 })
 
 test('a missing model changes neither this chat nor the default through the command or picker', async ($, on) => {
-  const f = setup(on, { ...initial, endpoint: 'http://missing:11434' })
+  const f = setup(on, { ...initial, endpoint: 'http://localhost:11502' })
   const defaults = { version: 2, value: initial.preferences }
   f.values.set('preference-defaults-v1', defaults)
   f.http((_, e) => e.url.endsWith('/api/show')
@@ -384,7 +402,7 @@ test('a missing model changes neither this chat nor the default through the comm
 
 for (const newer of ['model newer', 'off']) {
   test(`a slow model check cannot replace /ollama ${newer} or its defaults`, async ($, on) => {
-    const f = setup(on, { ...initial, endpoint: 'http://selection-order:11434' })
+    const f = setup(on, { ...initial, endpoint: 'http://localhost:11503' })
     let release!: () => void
     let notify!: () => void
     const waiting = new Promise<void>(resolve => { notify = resolve })
@@ -409,7 +427,7 @@ for (const newer of ['model newer', 'off']) {
 }
 
 test('/model stays native and only /ollama model discovers Ollama models', async ($, on) => {
-  const endpoint = 'http://off-startup:11434'
+  const endpoint = 'http://localhost:11504'
   const f = setup(on, { ...initial, endpoint, models: [], preferences: { ...initial.preferences, enabled: false } })
   f.http(() => reply({ models: [{ name: 'found', capabilities: ['tools'] }], capabilities: ['tools'] }))
   on('command.run', { command: 'model' }, () => ({ text: 'native' }))
@@ -438,8 +456,8 @@ test('/model stays native and only /ollama model discovers Ollama models', async
 })
 
 test('Subagents waits for settings or a worker before looking up the model', async ($, on) => {
-  const endpoint = 'http://idle-subagents:11434'
-  const model = 'worker:cloud'
+  const endpoint = 'http://localhost:11505'
+  const model = 'worker'
   const f = setup(on, { ...initial, endpoint, models: [], preferences: { ...initial.preferences, mode: 'subagent', model } }, 'claude-desktop')
   f.http(() => reply({ models: [], capabilities: ['tools'], thinking: { values: [true, false] } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -460,9 +478,9 @@ test('Subagents waits for settings or a worker before looking up the model', asy
   await ui.unmount()
 })
 
-test('nested session starts check a cloud model once and effort changes need no lookup', async ($, on) => {
-  const endpoint = 'http://cloud-startup:11434'
-  const model = 'example:cloud'
+test('nested session starts check the model once and effort changes need no lookup', async ($, on) => {
+  const endpoint = 'http://localhost:11506'
+  const model = 'example'
   const f = setup(on, { ...initial, endpoint, models: [], preferences: { ...initial.preferences, model } }, 'claude-desktop')
   f.http(() => reply({ models: [], capabilities: ['tools'], thinking: { values: ['low', 'high'] } }))
   on('session.start', async (_, e) => {
@@ -472,14 +490,14 @@ test('nested session starts check a cloud model once and effort changes need no 
   await $.session.start({ cwd: '/project', surface: 'desktop', isInteractive: true })
   const ui = await mount($)
   await f.clock.settle()
-  expect(f.requests).toEqual([`${endpoint}/api/show`])
+  expect(f.requests.sort()).toEqual([`${endpoint}/api/ps`, `${endpoint}/api/show`])
   await ui.press({ key: 'settings' })
   await f.clock.settle()
   expect(f.state().models.map(value => value.name)).toEqual([model])
   await ui.select({ key: 'effort', value: 'low' })
   await f.clock.settle()
   expect(f.state().preferences.fullEffort).toBe('low')
-  expect(f.requests.sort()).toEqual([`${endpoint}/api/show`, `${endpoint}/api/tags`, 'https://ollama.com/api/tags'])
+  expect(f.requests.sort()).toEqual([`${endpoint}/api/ps`, `${endpoint}/api/show`, `${endpoint}/api/tags`])
   await ui.unmount()
 })
 
@@ -507,13 +525,13 @@ test('Desktop /ollama model shows the native select alongside effort and Advance
 test('clicking the Desktop model opens settings with a native select and no search', async ($, on) => {
   const f = setup(on, initial, 'claude-desktop')
   f.http((_, e) => reply({ capabilities: ['tools'], models: e.url === initial.endpoint + '/api/tags'
-    ? ['first', 'second', 'flash:cloud', 'flash:1017-cloud'].map(name => ({ name })) : [] }))
+    ? ['first', 'second', 'flash', 'flash:1017', 'kimi:cloud'].map(name => ({ name })) : [] }))
   const bar = await mount($)
   await bar.press({ key: 'summary-status' })
   await f.clock.settle()
   const model = await bar.find({ key: 'model' })
   expect(model?.type).toBe('Select')
-  expect((model?.props.options as { value: string }[]).map(row => row.value)).toEqual(['first', 'flash:1017-cloud', 'flash:cloud', 'second'])
+  expect((model?.props.options as { value: string }[]).map(row => row.value)).toEqual(['first', 'flash', 'flash:1017', 'second'])
   expect(await bar.find({ key: 'model-search' })).toBeUndefined()
   await bar.press({ key: 'summary-status' })
   expect(await bar.find({ key: 'settings-panel' })).toBeUndefined()
@@ -532,24 +550,25 @@ test('terminal /ollama model and the active model name open the same searchable 
   const closed: string[] = []
   on('ui.open', (_, e) => { opened.push(e); return { value: { isPlaced: true } } })
   on('ui.close', (_, e) => { closed.push(e.id); return { value: undefined } })
-  f.http((_, e) => reply({ capabilities: ['tools'], models: e.url === 'https://ollama.com/api/tags'
-    ? ['inkling-2-small', 'kimi-k3.1-pro', 'flash', 'flash:1017'].map(name => ({ name, capabilities: ['tools'] })) : [] }))
+  f.http((_, e) => reply({ capabilities: ['tools'], models: e.url === initial.endpoint + '/api/tags'
+    ? ['qwen3.5:4b', 'flash', 'flash:1017', 'kimi:cloud'].map(name => ({ name, capabilities: ['tools'] })) : [] }))
   expect(await command($, 'model')).toEqual({})
   await f.clock.settle()
   expect(opened).toMatchObject([{ id: 'ollama-model', focus: true, closeOnEscape: true }])
   const ui = await $.ui.mount({ plugin: 'ollama', surface: 'terminal', component: 'Pane', requestId: 'ollama-model',
     props: { title: 'Ollama models', placement: 'inline', isFocused: true, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 }, view: {} } })
   expect((await ui.find({ key: 'model-search' }))?.props.autoFocus).toBe(true)
-  expect((await ui.find({ key: 'model-option-kimi-k3.1-pro:cloud' }))?.props.label).toContain('✓')
-  expect((await ui.find({ key: 'model-option-inkling-2-small:cloud' }))?.props.label).not.toContain('✓')
-  expect(await ui.find({ key: 'model-option-flash:cloud' })).toBeDefined()
-  expect(await ui.find({ key: 'model-option-flash:1017-cloud' })).toBeUndefined()
+  for (const name of ['qwen3.5:4b', 'flash', 'flash:1017']) {
+    expect((await ui.find({ key: `model-option-${name}` }))?.props.label).not.toContain('✓')
+  }
+  expect(await ui.find({ key: 'model-option-kimi:cloud' })).toBeUndefined()
   await ui.input({ key: 'model-search', kind: 'change', text: '1017' })
-  expect(await ui.find({ key: 'model-option-flash:1017-cloud' })).toBeDefined()
+  expect(await ui.find({ key: 'model-option-flash:1017' })).toBeDefined()
+  expect(await ui.find({ key: 'model-option-flash' })).toBeUndefined()
   expect(f.writes).toEqual([])
   await ui.input({ key: 'model-search', text: '1017' })
   expect(closed).toEqual(['ollama-model'])
-  expect(f.state().preferences).toMatchObject({ enabled: true, mode: 'full', model: 'flash:1017-cloud' })
+  expect(f.state().preferences).toMatchObject({ enabled: true, mode: 'full', model: 'flash:1017' })
   await ui.unmount()
   const bar = await mount($, 'terminal')
   await bar.press({ key: 'summary-status' })
@@ -558,7 +577,7 @@ test('terminal /ollama model and the active model name open the same searchable 
 })
 
 test('after resume the terminal loads models from both /ollama and the settings button', async ($, on) => {
-  const endpoint = 'http://picker-reopen:11434'
+  const endpoint = 'http://localhost:11507'
   const f = setup(on, { ...initial, endpoint, models: [], preferences: { ...initial.preferences, enabled: false } })
   let release!: () => void
   const waiting = new Promise<void>(resolve => { release = resolve })
@@ -596,7 +615,7 @@ test('after resume the terminal loads models from both /ollama and the settings 
 })
 
 test('offline startup keeps the selection and reopening the picker clears connection errors', async ($, on) => {
-  const endpoint = 'http://warm-offline:11434'
+  const endpoint = 'http://localhost:11508'
   const f = setup(on, { ...initial, endpoint }, 'claude-desktop')
   f.http(() => ({ deny: 'Connection refused' }))
   await $.classic.SessionStart({ source: 'startup', session_id: 'ui-test' })
@@ -605,11 +624,11 @@ test('offline startup keeps the selection and reopening the picker clears connec
   await ui.press({ key: 'advanced' })
   expect(f.state().models).toEqual([])
   expect(f.state().preferences.model).toBe('first')
-  expect(f.state().connectionIssue).toContain('warm-offline')
-  const warning = () => ui.find({ type: 'Text', text: /Can't reach Ollama at warm-offline/ })
+  expect(f.state().connectionIssue).toContain('localhost:11508')
+  const warning = () => ui.find({ type: 'Text', text: /Can't reach Ollama at localhost:11508/ })
   expect(await warning()).toBeDefined()
   await f.clock.settle()
-  expect(f.state().connectionIssue).toContain('warm-offline')
+  expect(f.state().connectionIssue).toContain('localhost:11508')
   expect((await ui.find({ key: 'model' }))?.props).toMatchObject({
     value: 'first', options: [{ value: 'first', label: 'first (unavailable)' }],
   })
@@ -718,15 +737,15 @@ test('Advanced saves only a valid Ollama address on Enter', async ($, on) => {
   expect(writes).toEqual([])
   expect(await ui.find({ type: 'Text', text: 'Use an HTTP or HTTPS Ollama address without credentials.' })).toBeDefined()
   expect(values.get('connection-v1')).toBe(initial.endpoint)
-  await ui.input({ key: 'endpoint', text: 'http://host:11434' })
-  expect(values.get('preferences:ui-test:endpoint')).toBe('http://host:11434')
+  await ui.input({ key: 'endpoint', text: 'http://localhost:11509' })
+  expect(values.get('preferences:ui-test:endpoint')).toBe('http://localhost:11509')
   expect(values.get('connection-v1')).toBe(initial.endpoint)
   await ui.unmount()
 })
 
 test('saving an address replaces the old catalog and checks the selected model at the new address', async ($, on) => {
   const f = setup(on, { ...initial, settingsOpen: true })
-  const endpoint = 'http://changed-host:11434'
+  const endpoint = 'http://localhost:11510'
   f.http((_, e) => {
     const models = e.url === endpoint + '/api/tags' ? [{ name: 'new-model' }] : []
     return reply({ models, capabilities: ['tools'] })
@@ -755,9 +774,9 @@ test('an address control left open in a previous chat cannot redirect another ch
   const old = await mount($)
   await old.press({ key: 'advanced' })
   f.session('resumed')
-  await old.input({ key: 'endpoint', text: 'https://different.example' })
+  await old.input({ key: 'endpoint', text: 'http://localhost:11511' })
   expect(f.writes).toEqual([])
-  expect(f.requests.some(url => url.startsWith('https://different.example'))).toBe(false)
+  expect(f.requests.some(url => url.startsWith('http://localhost:11511'))).toBe(false)
   await old.unmount()
 })
 
@@ -765,7 +784,7 @@ test('Desktop forks and linked side chats inherit the parent, unlinked side chat
   const f = setup(on, initial, 'claude-desktop')
   const parent = '11111111-1111-4111-8111-111111111111'
   f.values.set(`preferences:${parent}`, { version: 2, value: { ...initial.preferences, model: 'parent' } })
-  f.values.set(`preferences:${parent}:endpoint`, 'https://parent.example')
+  f.values.set(`preferences:${parent}:endpoint`, 'http://localhost:11512')
   f.values.set('preference-defaults-v1', { version: 2, value: { ...initial.preferences, mode: 'subagent', model: 'second' } })
   on('prompt.submit', (_, e) => ({ text: e.text }))
   for (const [id, source, side, mode, model] of [
@@ -781,7 +800,7 @@ test('Desktop forks and linked side chats inherit the parent, unlinked side chat
     const ui = await mount($)
     expect((await ui.find({ key: 'compact-mode' }))?.props.value).toBe(mode)
     expect(f.state().preferences.model).toBe(model)
-    expect(f.state().endpoint).toBe(source ? 'https://parent.example' : initial.endpoint)
+    expect(f.state().endpoint).toBe(source ? 'http://localhost:11512' : initial.endpoint)
     await ui.unmount()
     expect((await $.prompt.submit(prompt)).text).toBe('hello')
   }
@@ -792,7 +811,7 @@ for (const action of ['branch', 'clear'] as const) {
   test(`/${action} inherits the parent settings before the first model lookup`, async ($, on) => {
     const parent = { ...initial.preferences, enabled: action === 'clear', model: 'parent' }
     const f = setup(on, { ...initial, preferences: parent })
-    const endpoint = 'https://parent.example'
+    const endpoint = 'http://localhost:11512'
     f.values.set('preferences:ui-test:endpoint', endpoint)
     f.values.set('preference-defaults-v1', { version: 2, value: { ...initial.preferences, enabled: !parent.enabled } })
     on('session.end', (_, e) => ({ sessionId: e.sessionId }))

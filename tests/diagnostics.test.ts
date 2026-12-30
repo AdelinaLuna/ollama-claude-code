@@ -7,22 +7,18 @@ test('error diagnostics retain JSON, plain text and proxy HTML', () => {
   }
 })
 
-test('error diagnostics redact the configured key and common credential fields', () => {
-  const apiKey = 'cloud-key-123'
-  const text = JSON.stringify({ error: 'runner exited', detail: `Invalid token ${apiKey}`, authorization: 'Bearer header-token',
+test('error diagnostics redact common credential fields', () => {
+  const text = JSON.stringify({ error: 'runner exited', detail: 'Invalid token', authorization: 'Bearer header-token',
     nested: { 'X-API-Key': 'another-key', access_token: 'access-value', password: 'password-value', secret: 'escaped"value' } })
-  expect(redactResponseBody({ text }, apiKey)).toBe(JSON.stringify({ error: 'runner exited', detail: 'Invalid token [REDACTED]', authorization: '[REDACTED]',
+  expect(redactResponseBody({ text })).toBe(JSON.stringify({ error: 'runner exited', detail: 'Invalid token', authorization: '[REDACTED]',
     nested: { 'X-API-Key': '[REDACTED]', access_token: '[REDACTED]', password: '[REDACTED]', secret: '[REDACTED]' } }))
   expect(redactResponseBody({ text: 'Authorization: Bearer header-token\nProxy-Authorization: Basic dXNlcjpwYXNz' }))
     .toBe('Authorization: Bearer [REDACTED]\nProxy-Authorization: Basic [REDACTED]')
-  for (const escapedKey of ['key"with\\escapes', '\\secret']) {
-    expect(redactResponseBody({ text: JSON.stringify({ error: `Invalid key ${escapedKey}` }) }, escapedKey)).toBe('{"error":"Invalid key [REDACTED]"}')
-  }
 })
 
 test('long error bodies are redacted in full before logging', () => {
   for (const tail of ['tail'.repeat(2000), '\n\\"\u0000'.repeat(3000), '😀'.repeat(6001)]) {
-    expect(redactResponseBody({ text: 'x'.repeat(4090) + 'cloud-key' + tail }, 'cloud-key')).toBe('x'.repeat(4090) + '[REDACTED]' + tail)
+    expect(redactResponseBody({ text: 'x'.repeat(4090) + ' Bearer header-token ' + tail })).toBe('x'.repeat(4090) + ' Bearer [REDACTED] ' + tail)
   }
 })
 

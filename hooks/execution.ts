@@ -2,14 +2,13 @@ import type { EngineInterface, Hook, HttpResponse } from 'claude-code'
 import type { Mode, OllamaModel, Thinking, WorkerRoute } from '../types'
 import { route } from './settings'
 import { getChat, updateView } from './runtime'
-import { getConnection, prepareRequest, OllamaConnectionError, OllamaRequestError } from './ollama'
+import { getConnection, LocalOnlyError, prepareRequest, OllamaConnectionError, OllamaRequestError } from './ollama'
 import type { Connection } from './ollama'
 import { matchingReply, toOllamaBody, toolResultsMatch, withoutUnsignedThinking } from './route'
 import { captureWindow, releaseWindow } from './window'
 import { allowNativeModel, isClaudeModel } from './models'
 import { isCloudModel } from './catalog'
 import { redactResponseBody } from './diagnostics'
-import { webFetch, type WebFetchInput } from './webfetch'
 
 type Fetch = Parameters<Hook<'http.fetch'>>
 type Body = Parameters<typeof toOllamaBody>[0]
@@ -58,7 +57,11 @@ const BLOCKED = 'Ollama Full mode blocks background requests to Claude.'
 const UNKNOWN_ROUTE = 'Could not confirm the Ollama settings for this chat. Check the settings and retry.'
 const OUTSIDE_STEP = 'Cannot verify this model outside an active inference step. Choose a Claude model with /model.'
 const CHOOSE_NATIVE = 'Choose a Claude model with /model for native requests.'
-const INVALID_CONNECTION = 'Could not read the Ollama connection settings. Check the address in Settings → Advanced.'
+const INVALID_CONNECTION = 'The saved Ollama address is invalid or is not on this computer. Enter a localhost address in Settings → Advanced.'
+const NO_MODEL = 'Choose a local model with /ollama model MODEL, or turn Ollama off with /ollama off.'
+// Ollama runs both tools in its cloud, even when the model is local.
+const NO_WEB_SEARCH = 'WebSearch is off for Ollama models because it would send the query to Ollama Cloud.'
+const NO_WEB_FETCH = 'WebFetch is off in Full mode because it would send the URL to Ollama Cloud.'
 const PARTIAL_REQUEST = 'Claude Code sent only part of this conversation.'
 
 // The host keeps the bar's state in memory across /reload-plugins. Keep only
@@ -97,7 +100,7 @@ async function fail($: EngineInterface, run: Run, phase: string, reason: string,
   const model = label(run.model)
   try {
     const requestId = response ? header(response.headers, 'x-request-id') || null : run.requestId ?? null
-    const responseBody = redactResponseBody(response, run.connection?.key)
+    const responseBody = redactResponseBody(response)
     $.ui.log(`Ollama failure: ${JSON.stringify({ requestId, responseBody })}`, { to: 'debug' })
   } catch { /* Diagnostics cannot change delivery. */ }
   // Keep request errors in the originating chat, out of the settings bar.
@@ -189,6 +192,7 @@ async function snapshot($: EngineInterface, stepModel: string, worker: boolean, 
     previousWorker: agentId ? view.workers?.find(w => w.agentId === agentId) : undefined,
     previousConnectionIssue: view.connectionIssue,
     previousWarningTurn: view.routingWarning?.turnId, noticeRevision,
+    ...(mode === 'full' && !model ? { failure: NO_MODEL } : {}),
   }
   if (model) {
     try {
@@ -421,17 +425,12 @@ function fromAnotherChat(turn: Run | undefined, owner: string): boolean {
 }
 
 // tool.run is after permission checks and before the native WebFetch sends
-// the hostname to Anthropic. Only a verified Full turn can send a URL.
-export async function executionWebFetch($: EngineInterface, input: WebFetchInput, signal: AbortSignal) {
+// the hostname to Anthropic, which Full must also prevent.
+export async function executionWebFetch($: EngineInterface, input: { agentId?: string }) {
   const loop = input.agentId ?? MAIN
   const idle = await backgroundRoute($, loop)
   const turn = inFlight.get(loop) ?? idle.turn
-  if (turn?.mode !== 'full' && idle.mode !== 'full') return
-  if (signal.aborted || turn?.retired || fromAnotherChat(turn, idle.owner)) return { deny: 'Request cancelled.' }
-  if (turn?.mode !== 'full' || !turn.connection || !turn.model || turn.failure || workerRouteChanged(turn) ||
-      !turn.modelInfo || turn.modelInfo instanceof Error) return { deny: UNKNOWN_ROUTE }
-  return webFetch($, input, signal, turn.connection, turn.modelInfo)
-    .catch(() => ({ deny: 'Ollama could not complete WebFetch.' }))
+  if (turn?.mode === 'full' || idle.mode === 'full') return { deny: NO_WEB_FETCH }
 }
 
 // Claude Code owns the prompt and interprets the answer, including auto
@@ -598,10 +597,7 @@ export async function executionFetch($: EngineInterface, e: Fetch[1], next: Fetc
   if (workerRouteChanged(run)) return { deny: 'Ollama settings changed during this run. Rerun this subagent.' }
   if (search) {
     if (!run.model) return nativeRequest(body, changed)
-    if (!run.connection) return { deny: INVALID_CONNECTION }
-    // A tool failure belongs to the search. Leave the chat's history,
-    // request status and retry guard alone for the tool result.
-    return sendToOllama($, { ...run }, run.connection, body, next)
+    return { deny: NO_WEB_SEARCH }
   }
   if (run.request) return { deny: 'This Ollama request has already started and cannot be replayed. Start a new turn.' }
   if (!compacting && !matchesStepModel(body.model, run.stepModel)) {
@@ -711,7 +707,7 @@ async function sendToOllama($: EngineInterface, run: Run, connection: Connection
     request = await prepareRequest($, whole, run.model, run.effort, connection, run.modelInfo)
   } catch (error) {
     if (next.signal.aborted) return { deny: 'Request cancelled.' }
-    if (error instanceof OllamaConnectionError) return fail($, run, 'connection', error.message)
+    if (error instanceof OllamaConnectionError || error instanceof LocalOnlyError) return fail($, run, 'connection', error.message)
     return fail($, run, 'preparation', 'The model capabilities or request could not be prepared. Check the selected model.',
       error instanceof OllamaRequestError ? error.response : undefined)
   }

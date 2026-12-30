@@ -1,7 +1,7 @@
 {
-  "name": "ollama",
+  "name": "ollama-local",
   "owner": {
-    "name": "Ollama"
+    "name": "AdelinaLuna"
   },
   "plugins": [
     {
@@ -9,5 +9,5 @@
       "source": "./"
     }
   ],
-  "description": "Ollama plugins for Claude Code"
+  "description": "Local-only fork of the Ollama plugin for Claude Code"
 }

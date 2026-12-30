@@ -3,8 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { parseShow } from '../hooks/route'
 import { captureWindow, lookupWindow, refreshConfiguredWindow, releaseWindow, resetWindows, saveModelWindow } from '../hooks/window'
 
-const local = { base: 'http://localhost:11434', key: '' }
-const cloud = { base: 'https://ollama.com', key: '' }
+const local = { base: 'http://localhost:11434' }
 function fixture(initial?: string) {
   let value = initial
   let running: number | undefined
@@ -37,7 +36,7 @@ function fixture(initial?: string) {
     } }
 }
 
-test('local and cloud models use their reported context limits', async () => {
+test('a local model uses its running allocation and a cloud model is never looked up', async () => {
   const f = fixture()
   const { window } = await lookupWindow(f.engine, local, 'large')
   expect(window.maximum).toBe(1048576)
@@ -45,8 +44,10 @@ test('local and cloud models use their reported context limits', async () => {
   f.running(32768)
   expect((await lookupWindow(f.engine, local, 'large')).window).toMatchObject({ maximum: 1048576, effective: 32768 })
   await expect(saveModelWindow(f.engine, local, 'large', '65536')).rejects.toThrow('reported capacity')
-  expect((await lookupWindow(f.engine, cloud, 'large')).window.effective).toBe(1048576)
-  expect((await lookupWindow(f.engine, local, 'model:cloud')).window.effective).toBe(1048576)
+  f.offline()
+  const { window: blocked, info } = await lookupWindow(f.engine, local, 'model:cloud')
+  expect(blocked).toEqual({ model: 'model:cloud', endpoint: local.base })
+  expect(String(info)).toContain('Ollama Cloud')
 })
 
 test('offline startup never applies a context limit from a saved discovery list', async () => {
@@ -57,14 +58,13 @@ test('offline startup never applies a context limit from a saved discovery list'
     { name: 'local-model', isCloud: false, contextLength: 0, maximumContext: 1048576, efforts: [] },
   ])
   expect((await lookupWindow(f.engine, local, 'kimi:cloud')).window.effective).toBeUndefined()
-  expect((await lookupWindow(f.engine, cloud, 'kimi:cloud')).window.effective).toBeUndefined()
   expect((await lookupWindow(f.engine, local, 'local-model')).window.effective).toBeUndefined()
 })
 
 test('manual windows are endpoint/model scoped, bounded by known maximum, and reset without metadata', async () => {
   const f = fixture()
   expect((await saveModelWindow(f.engine, local, 'large', '65536')).effective).toBe(65536)
-  expect((await lookupWindow(f.engine, cloud, 'large')).window.override).toBeUndefined()
+  expect((await lookupWindow(f.engine, { base: 'http://localhost:11435' }, 'large')).window.override).toBeUndefined()
   expect((await lookupWindow(f.engine, local, 'different')).window.override).toBeUndefined()
   for (const value of ['0', '1.5', '9007199254740992', '1048577']) {
     await expect(saveModelWindow(f.engine, local, 'large', value)).rejects.toThrow(/Context/)
@@ -141,13 +141,14 @@ test('overlapping workers retain the smaller captured limit and restore an expli
 test('release restores an unset environment and preserves another writer taking ownership', async () => {
   const f = fixture()
   await resetWindows(f.engine)
+  f.running(1048576)
   const run = {}
-  await captureWindow(f.engine, run, cloud, 'large')
+  await captureWindow(f.engine, run, local, 'large')
   expect(f.value()).toBe('1048576')
   await releaseWindow(f.engine, run)
   expect(f.value()).toBeUndefined()
   const later = {}
-  await captureWindow(f.engine, later, cloud, 'large')
+  await captureWindow(f.engine, later, local, 'large')
   f.external('16384')
   await releaseWindow(f.engine, later)
   expect(f.value()).toBe('16384')
@@ -168,9 +169,10 @@ test('disabled native compaction leaves the user runtime cap untouched', async (
 test('metadata arriving after a run ends cannot reapply its window; concurrent overrides keep save order', async () => {
   const f = fixture()
   await resetWindows(f.engine)
+  f.running(1048576)
   const held = f.pause()
   const run = {}
-  const capture = captureWindow(f.engine, run, cloud, 'large')
+  const capture = captureWindow(f.engine, run, local, 'large')
   await held.entered
   await releaseWindow(f.engine, run)
   held.release()

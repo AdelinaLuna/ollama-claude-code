@@ -1,9 +1,9 @@
 import type { EngineInterface, HttpInit, HttpResponse } from 'claude-code'
 import type { OllamaModel, Thinking } from '../types'
-import { connectionAddress, parseShow, shortName, textOnlyMessages, toOllamaBody, type Show } from './route'
-import { CLOUD_CATALOG, isChatModel, isCloudModel, mergeModels, tagModels } from './catalog'
+import { connectionAddress, parseShow, textOnlyMessages, toOllamaBody, type Show } from './route'
+import { isChatModel, isCloudModel, tagModels } from './catalog'
 
-export type Connection = Readonly<{ base: string; key: string }>
+export type Connection = Readonly<{ base: string }>
 
 export class OllamaRequestError extends Error {
   constructor(message: string, readonly response: HttpResponse) { super(message) }
@@ -12,34 +12,29 @@ export class OllamaRequestError extends Error {
 export class OllamaConnectionError extends Error {
   constructor(endpoint: string) {
     const host = new URL(endpoint).host
-    super(endpoint === 'https://ollama.com'
-      ? `Can't reach ${host}. Check your internet connection and try again.`
-      : `Can't reach Ollama at ${host}. Check that Ollama is running and that the address in Settings → Advanced is correct.`)
+    super(`Can't reach Ollama at ${host}. Check that Ollama is running and that the address in Settings → Advanced is correct.`)
   }
 }
 
-export async function getConnection($: EngineInterface, endpoint: string): Promise<Connection> {
+export class LocalOnlyError extends Error {
+  constructor() { super('This model runs on Ollama Cloud, and this plugin only allows local models. Choose another one with /ollama model.') }
+}
+
+export async function getConnection(_: EngineInterface, endpoint: string): Promise<Connection> {
   if (!endpoint) {
-    throw new Error('The saved Ollama address is invalid. Enter the address in Settings → Advanced.')
+    throw new Error('The saved Ollama address is invalid or is not on this computer. Enter a localhost address in Settings → Advanced.')
   }
-  const base = connectionAddress(endpoint)
-  // Existing cloud credentials are read from the environment only. They are
-  // never copied into a chat record or sent to a custom endpoint.
-  const key = base === 'https://ollama.com' ? await $.env.get('OLLAMA_API_KEY') ?? '' : ''
-  return Object.freeze({ base, key })
+  return Object.freeze({ base: connectionAddress(endpoint) })
 }
 
-export function headers(connection: Connection): Record<string, string> {
-  return {
-    'content-type': 'application/json',
-    ...(connection.base === 'https://ollama.com' && connection.key ? { authorization: `Bearer ${connection.key}` } : {}),
-  }
-}
+const headers = { 'content-type': 'application/json' }
 
+// Every request with chat content needs this lookup first, so a cloud model
+// stops here. The daemon would forward it even from a localhost address.
 export async function showModel($: EngineInterface, connection: Connection, name: string): Promise<OllamaModel> {
-  const model = connection.base === 'https://ollama.com' ? shortName(name) : name
+  if (isCloudModel(name)) throw new LocalOnlyError()
   const response = await $.http.fetch(`${connection.base}/api/show`, {
-    method: 'POST', headers: headers(connection), body: JSON.stringify({ model }),
+    method: 'POST', headers, body: JSON.stringify({ model: name }),
   }).catch(() => { throw new OllamaConnectionError(connection.base) })
   if (!response.ok) throw new OllamaRequestError(response.status === 404
     ? 'Ollama could not find this model. Check the name or choose another model.'
@@ -47,11 +42,11 @@ export async function showModel($: EngineInterface, connection: Connection, name
   let shown: Show
   try { shown = JSON.parse(response.text) }
   catch { throw new Error('Ollama returned invalid model capabilities.') }
+  if (shown?.remote_host) throw new LocalOnlyError()
   if (!Array.isArray(shown?.capabilities)) throw new Error('Ollama returned invalid model capabilities.')
   if (!isChatModel(shown.capabilities)) throw new Error('Choose an Ollama chat model that supports tools.')
   const parsed = parseShow(shown)
-  const cloud = connection.base === 'https://ollama.com' || isCloudModel(name, shown.remote_host)
-  return { name, ...parsed, contextLength: cloud ? parsed.contextLength : parsed.parameterContext ?? 0, maximumContext: parsed.contextLength || undefined, isCloud: cloud }
+  return { name, ...parsed, contextLength: parsed.parameterContext ?? 0, maximumContext: parsed.contextLength || undefined, isCloud: false }
 }
 
 export type Discovery = { models: OllamaModel[]; complete: boolean; connectionIssue?: string }
@@ -60,9 +55,9 @@ export type Discovery = { models: OllamaModel[]; complete: boolean; connectionIs
 async function readTags($: EngineInterface, connection: Connection): Promise<
   { models: OllamaModel[] } | { connectionIssue: string }
 > {
-  const response = await $.http.fetch(`${connection.base}/api/tags`, { headers: headers(connection) }).catch(() => undefined)
+  const response = await $.http.fetch(`${connection.base}/api/tags`, { headers }).catch(() => undefined)
   try {
-    if (response?.ok) return { models: tagModels(response.text, connection.base === 'https://ollama.com') }
+    if (response?.ok) return { models: tagModels(response.text) }
   } catch { /* A malformed response cannot confirm a working endpoint. */ }
   const connectionIssue = !response ? new OllamaConnectionError(connection.base).message
     : response.status === 401 || response.status === 403 ? 'Ollama refused access to the model list. Check your Ollama sign-in.'
@@ -71,15 +66,8 @@ async function readTags($: EngineInterface, connection: Connection): Promise<
 }
 
 export async function discoverModels($: EngineInterface, connection: Connection): Promise<Discovery> {
-  const [tags, catalog] = await Promise.all([
-    readTags($, connection),
-    connection.base === 'https://ollama.com' ? undefined : $.http.fetch(CLOUD_CATALOG)
-      .then(response => response.ok ? tagModels(response.text, true) : undefined).catch(() => undefined),
-  ])
-  if ('connectionIssue' in tags) return { models: catalog ?? [], complete: false, ...tags }
-  // Details are loaded only for the selected model. A public cloud entry
-  // carries its advertised context even when it also appears in local tags.
-  return { models: mergeModels(catalog ?? [], tags.models), complete: catalog !== undefined || connection.base === 'https://ollama.com' }
+  const tags = await readTags($, connection)
+  return 'connectionIssue' in tags ? { models: [], complete: false, ...tags } : { ...tags, complete: true }
 }
 
 export async function prepareRequest(
@@ -118,8 +106,10 @@ export async function prepareRequest(
     capabilities,
     init: {
       method: 'POST',
-      headers: { ...headers(connection), 'anthropic-version': '2023-06-01' },
-      body: toOllamaBody(request, connection.base === 'https://ollama.com' ? shortName(model) : model, supportedEffort),
+      // A redirect would resend the conversation to another server.
+      redirect: 'manual',
+      headers: { ...headers, 'anthropic-version': '2023-06-01' },
+      body: toOllamaBody(request, model, supportedEffort),
     },
   }
 }
@@ -127,7 +117,7 @@ export async function prepareRequest(
 // Running local allocations, unlike model_info, describe the context actually
 // reserved by Ollama. Failure or an unloaded model leaves allocation unknown.
 export async function runningContext($: EngineInterface, connection: Connection, name: string): Promise<number | undefined> {
-  const response = await $.http.fetch(`${connection.base}/api/ps`, { headers: headers(connection) })
+  const response = await $.http.fetch(`${connection.base}/api/ps`, { headers })
   if (!response.ok) return undefined
   const result = JSON.parse(response.text) as { models?: { name?: string; model?: string; context_length?: number }[] }
   const normalized = (value: string) => value.includes(':') ? value : `${value}:latest`

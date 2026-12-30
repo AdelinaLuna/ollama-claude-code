@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { modelForMode, pinChat, route } from './settings'
+import { pinChat, route } from './settings'
 import type { OllamaModel, Preferences, ViewState } from '../types'
 import { getConnection, OllamaConnectionError, showModel } from './ollama'
 import { cachedModels, loadModels } from './discovery'
@@ -7,7 +7,7 @@ import { atEndpoint, endChat, getChat, notice, preferenceOwner, prepareBranch, r
 import { modeLabels, renderUI, renderWelcome } from './ui'
 import { executionCompact, executionComplete, executionFetch, executionSpawn, executionStep, executionWebFetch, forgetChat, recordResponse } from './execution'
 import { lookupWindow, refreshConfiguredWindow, resetWindows, saveModelWindow } from './window'
-import { connectionAddress, modelReference } from './route'
+import { connectionAddress, modelReference, serverOrigin } from './route'
 import { syncPrivacy } from './privacy'
 import { pickerMenu } from './menu'
 import { modelOptions } from './catalog'
@@ -102,6 +102,7 @@ async function persist($: EngineInterface, patch: Partial<Preferences>, owner?: 
   const chat = await getChat($, 'cached')
   const id = chat.owner
   if (owner !== undefined && owner !== id) return chat
+  if (patch.enabled && !patch.model && !chat.preferences.model) throw new Error('Choose a local model first with /ollama model MODEL.')
   // A later mode change must also win over a pending model lookup.
   const selection = patch.model || 'enabled' in patch ? ++selectionVersion : undefined
   const connection = patch.model ? await getConnection($, chat.endpoint) : undefined
@@ -160,7 +161,7 @@ async function usesOllamaLauncher($: EngineInterface): Promise<boolean> {
   const provider = await $.env.get('ANTHROPIC_BASE_URL')
   if (!provider) return false
   const host = await $.env.get('OLLAMA_HOST')
-  try { return connectionAddress(provider) === connectionAddress(host ?? '') }
+  try { return serverOrigin(provider) === serverOrigin(host ?? '') }
   catch { return false }
 }
 
@@ -285,7 +286,7 @@ export const register: Register = on => {
   // request has gone out, next repeats its outcome without sending it again.
   on('tool.run', { tool: 'WebFetch' }, async ($, e, next) => {
     if (await isLaunched($)) return next(e)
-    return await executionWebFetch($, e, next.signal) ?? next(e)
+    return await executionWebFetch($, e) ?? next(e)
   }).catch((_, e, next) => next.called ? next(e) : { deny: 'Could not verify the Ollama route for WebFetch.' })
   on('http.fetch', async ($, e, next) => await isLaunched($) ? next(e) : executionFetch($, e, next))
     .catch((_, e, next) => next.called ? next(e) : { deny: 'Could not verify the Ollama route for this request.' })
@@ -306,7 +307,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: 'ollama-model' }, async ($, e) => {
     const state = await getChat($, 'cached')
-    const model = modelForMode(state.preferences, 'full')
+    const { model } = state.route
     const query = state.pickerQuery
     const options = modelOptions(state.models, model, !!query?.trim())
     return pickerMenu($, e, { key: 'model', query }, { key: 'model', label: 'Ollama · Full', value: model, options, searchable: true,

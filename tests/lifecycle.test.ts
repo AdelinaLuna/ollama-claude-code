@@ -57,7 +57,7 @@ test('reading settings is side-effect free and a CLI resume follows the Desktop 
 test('the first turn keeps the starting defaults and origin through Desktop clear and CLI resume', async () => {
   const f = desktop()
   const $ = f.engine
-  const endpoint = 'https://first.example'
+  const endpoint = 'http://localhost:11501'
   f.values.set('connection-v1', endpoint)
   f.values.set('preference-defaults-v1', { version: 2, value: chosen })
   expect((await getChat($)).preferences).toEqual(chosen)
@@ -66,14 +66,14 @@ test('the first turn keeps the starting defaults and origin through Desktop clea
   // Another chat changes defaults while this one is open but still idle.
   const newer = { ...chosen, mode: 'full' as const, model: 'other' }
   await savePreferences($, 'other', newer)
-  f.values.set('connection-v1', 'https://second.example')
+  f.values.set('connection-v1', 'http://localhost:11502')
   expect(await getChat($, 'pin')).toMatchObject({ preferences: chosen, endpoint })
   const writes = [...f.writes]
   await getChat($, 'pin')
   expect(f.writes).toEqual(writes)
 
   f.move('another-chat', HOST_B)
-  expect(await getChat($)).toMatchObject({ preferences: newer, endpoint: 'https://second.example' })
+  expect(await getChat($)).toMatchObject({ preferences: newer, endpoint: 'http://localhost:11502' })
   f.move('after-clear')
   expect(await getChat($, 'pin')).toMatchObject({ preferences: chosen, endpoint })
   for (const id of ['cli-before-clear', 'after-clear']) {

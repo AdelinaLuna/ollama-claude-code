@@ -24,12 +24,22 @@ function ollamaHost(value = ''): string {
   return `${scheme}://${connectable}:${match?.[2] ?? defaultPort}`
 }
 
-export function connectionAddress(value: string): string {
+export function serverOrigin(value: string): string {
   const url = new URL(ollamaHost(value))
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('Use an HTTP or HTTPS Ollama address without credentials.')
   }
   return url.origin
+}
+
+// Every request to Ollama uses an address from here. URL has already turned
+// other spellings of an IPv4 address, such as 127.1, into four numbers.
+export function connectionAddress(value: string): string {
+  const origin = serverOrigin(value)
+  if (!/^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(origin).hostname)) {
+    throw new Error('This plugin only connects to Ollama on this computer. Enter a localhost address in Settings → Advanced.')
+  }
+  return origin
 }
 
 export type Show = {
@@ -169,8 +179,8 @@ function ollamaIdentity(body: Body, model: string) {
 }
 
 export function toOllamaBody(body: Body, model: string, thinking?: Thinking): string {
-  // Ollama 0.40.16 supports web search; other server tools need Anthropic.
-  const tools = body.tools?.filter(tool => tool.input_schema !== undefined || tool.type.startsWith('web_search'))
+  // Ollama runs web search in its cloud; other server tools need Anthropic.
+  const tools = body.tools?.filter(tool => tool.input_schema !== undefined)
   // Ollama's explicit thinking switch takes precedence over named effort.
   const switched = thinking === 'off' ? { thinking: { type: 'disabled' } } : thinking === 'on' ? { thinking: { type: 'enabled' } } : {}
 
@@ -193,8 +203,4 @@ export function withoutUnsignedThinking(body: Body): string | undefined {
   })
 
   return JSON.stringify({ ...body, messages })
-}
-
-export function shortName(model: string): string {
-  return model ? model.replace(/[:-]cloud$/, '') : 'Claude'
 }

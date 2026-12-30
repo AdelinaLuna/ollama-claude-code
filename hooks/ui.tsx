@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { Mode, ModelWindow, OllamaModel, OpenMenu, Thinking, ViewState } from '../types'
-import { modelForMode, type route } from './settings'
+import type { route } from './settings'
 import { chevronSvg } from './icons'
 import { pickerMenu } from './menu'
 import type { Menu } from './menu'
@@ -133,13 +133,13 @@ export async function renderUI($: EngineInterface, e: RenderInput<'AbovePrompt'>
   const contextValue = String(window?.override ?? 'auto')
   const native = mode === 'subagent'
   const modelId = !preferences.enabled ? '' : native ? await $.session.model().catch(() => '') : model
-  const summary = preferences.enabled ? displayName(native && modelId === 'default' ? '' : modelId) : ''
+  const summary = mode === 'full' && !model ? 'Choose model' : preferences.enabled ? displayName(native && modelId === 'default' ? '' : modelId) : ''
   const showModels = isTerminal ? actions.showTerminalModels : actions.toggleSettings
   const subagents = state.workers && subagentLabel(state.workers.map(worker => worker.model), native ? '' : modelId)
   const notice = state.notice || (preferences.enabled || state.settingsOpen ? state.connectionIssue : undefined)
   const warning = state.routingWarning
   function modelControl(label?: string) {
-    const value = modelForMode(preferences, 'full')
+    const value = model
     const rows = isTerminal && openRow !== 'model' && selected?.name === value ? [selected] : state.models
     let options = modelOptions(rows, value, !isTerminal || !!state.openMenu?.query?.trim())
     const current = options.find(one => one.value === value)

@@ -21,16 +21,7 @@ const server = createServer(async (req, res) => {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
   if (req.url === '/api/show') return res.end('{"capabilities":["tools"]}')
-  if (req.url === '/api/experimental/web_fetch') {
-    assert.equal(req.method, 'POST')
-    assert.equal(req.headers.authorization, undefined)
-    assert.equal(req.headers['x-api-key'], undefined)
-    const body = JSON.parse(Buffer.concat(chunks))
-    fetches.push(body)
-    if (body.url.endsWith('/unavailable')) return res.writeHead(503).end('cloud disabled')
-    if (body.url.endsWith('/malformed')) return res.end('invalid JSON')
-    return res.end(JSON.stringify({ title: 'Fixture', content: 'The fixture color is green.', links: [] }))
-  }
+  if (/web_(fetch|search)$/.test(req.url)) fetches.push(req.url)
   if (req.url.startsWith('/mcp/')) {
     if (req.method !== 'POST') return res.writeHead(405).end()
     const { id, method, params } = JSON.parse(Buffer.concat(chunks))
@@ -55,10 +46,9 @@ const server = createServer(async (req, res) => {
   }
   const last = body.messages.findLast(message => message.role === 'user')?.content
   const prompt = JSON.stringify(last)
-  // The classifier and WebFetch each make a separate, non-streaming request.
-  if (!body.stream && (prompt?.includes('auto-check-') || prompt?.includes('The fixture color'))) {
-    const text = prompt.includes('The fixture color') ? 'fixture-green'
-      : prompt.includes('auto-check-invalid') ? 'invalid verdict'
+  // The classifier makes a separate, non-streaming request.
+  if (!body.stream && prompt?.includes('auto-check-')) {
+    const text = prompt.includes('auto-check-invalid') ? 'invalid verdict'
       : prompt.includes('<severity>') ? '<severity>1</severity>' : '<block>no'
     server.emit('check')
     return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -167,26 +157,25 @@ async function chat(prompts, { resume, parent, side, shortThreads, host, tools =
 }
 
 async function testModeSwitches() {
-  const kimi = 'kimi-k3.1-pro:cloud'
-  const inkling = 'inkling-2-small:cloud'
+  const model = 'fixture:7b'
   // In one chat, cover both directions between every pair of modes.
   // Each row gives the mode, the parent model and its worker model.
   const switches = [
-    ['full', kimi, kimi],
+    ['full', model, model],
     ['off', 'Claude', 'Claude'],
-    ['subagent', 'Claude', inkling],
-    ['full', kimi, kimi],
-    ['subagent', 'Claude', inkling],
+    ['subagent', 'Claude', model],
+    ['full', model, model],
+    ['subagent', 'Claude', model],
     ['off', 'Claude', 'Claude'],
   ]
-  const prompts = ['/ollama off', 'before-switch']
+  const prompts = [`/ollama model ${model}`, '/ollama off', 'before-switch']
   for (const [i, [mode]] of switches.entries()) {
     prompts.push(`/ollama ${mode}`)
     if (i === 0) prompts.push('after-switch')
     prompts.push(`delegate-once-${i}`)
   }
   await chat(prompts, { shortThreads: true })
-  assert.deepEqual(routes(), ['Claude', kimi, ...switches.flatMap(([, main, worker]) => [main, worker, main])])
+  assert.deepEqual(routes(), ['Claude', model, ...switches.flatMap(([, main, worker]) => [main, worker, main])])
   if (requests[0].body.thread) {
     assert.ok(requests.some(({ body }) => body.thread?.type === 'continue' && !body.system && !body.tools),
       'Expected a native continuation without the repeated prompt and tools')
@@ -196,7 +185,7 @@ async function testModeSwitches() {
   assert.deepEqual(conversation.map(m => m.role), ['user', 'assistant', 'user'])
   assert.match(JSON.stringify(conversation[0]), /before-switch/)
   assert.match(JSON.stringify(conversation[2]), /after-switch/)
-  assert.ok(second.system.length && agent(second).description.includes(kimi))
+  assert.ok(second.system.length && agent(second).description.includes(model))
   for (let i = 2; i < requests.length; i += 3) {
     const tool = agent(requests[i].body)
     const worker = requests[i + 1].provider
@@ -213,47 +202,35 @@ async function testModeSwitches() {
 }
 
 async function testWebSearch() {
-  const model = 'fixture:cloud'
+  const model = 'fixture:7b'
   await chat([`/ollama model ${model}`, 'search-once', '/ollama subagent', 'delegate-once-search', '/ollama off', 'search-once'],
     { shortThreads: true, tools: 'Agent,WebSearch' })
-  assert.deepEqual(routes(), [model, model, model, 'Claude', model, model, model, 'Claude', 'Claude', 'Claude', 'Claude'])
-  for (const index of [1, 5, 9]) {
-    const { body } = requests[index]
-    assert.equal(body.tools[0].name, 'web_search')
-    assert.match(JSON.stringify(body.messages), /fixture query/)
-    const reply = requests[index + 1].body.messages.findLast(m => m.role === 'user')
+  // Ollama's searches are refused before a request. Claude's own still works.
+  assert.deepEqual(routes(), [model, model, 'Claude', model, model, 'Claude', 'Claude', 'Claude', 'Claude'])
+  const searches = requests.filter(({ body }) => body.tools?.some(tool => tool.name === 'web_search'))
+  assert.deepEqual(searches, [requests[7]])
+  for (const [index, blocked] of [[1, true], [4, true], [8, false]]) {
+    const reply = requests[index].body.messages.findLast(m => m.role === 'user')
     const result = reply.content.find(b => b.type === 'tool_result')
-    assert.equal(result.tool_use_id, 'toolu_test_' + index)
-    assert.match(JSON.stringify(result.content), /example\.org\/fixture/)
-    assert.match(JSON.stringify(result.content), /search-ok/)
-    assert.ok(!result.is_error)
+    assert.match(JSON.stringify(result.content), blocked ? /WebSearch is off/ : /example\.org\/fixture/)
   }
   requests.length = 0
 }
 
 async function testWebFetch() {
-  const model = 'fixture:cloud'
-  const paths = ['article', 'unavailable', 'malformed']
-  await chat([`/ollama model ${model}`, ...paths.map(path => 'fetch-once-' + path)], { tools: 'WebFetch', proxy: true })
+  const model = 'fixture:7b'
+  await chat([`/ollama model ${model}`, 'fetch-once-article'], { tools: 'WebFetch', proxy: true })
   assert.deepEqual(connections, [])
-  assert.deepEqual(fetches, paths.map(path => ({ url: 'https://example.org/' + path })))
-  assert.deepEqual(routes(), Array(7).fill(model))
-  const extraction = requests[1].body
-  assert.ok(!extraction.stream && !extraction.tools && !extraction.metadata)
-  assert.equal(extraction.messages.length, 1)
-  assert.match(JSON.stringify(extraction.messages), /What color is it\?/)
-  assert.match(JSON.stringify(extraction.messages), /The fixture color is green/)
-  for (const i of [2, 4, 6]) {
-    const reply = requests[i].body.messages.findLast(m => m.role === 'user')
-    const result = reply.content.find(b => b.type === 'tool_result')
-    assert.equal(Boolean(result.is_error), i !== 2)
-    assert.match(JSON.stringify(result.content), i === 2 ? /fixture-green/ : /Ollama/)
-  }
+  assert.deepEqual(routes(), [model, model])
+  const reply = requests[1].body.messages.findLast(m => m.role === 'user')
+  const result = reply.content.find(b => b.type === 'tool_result')
+  assert.ok(result.is_error)
+  assert.match(JSON.stringify(result.content), /WebFetch is off/)
   requests.length = 0
 }
 
 async function testAutoMode() {
-  const model = 'fixture:cloud'
+  const model = 'fixture:7b'
   for (const verdict of ['allow', 'invalid', 'early']) {
     requests.length = 0
     await chat([`/ollama model ${model}`, `auto-check-${verdict}`], { tools: 'Bash', auto: true })
@@ -275,9 +252,9 @@ async function testConnectors() {
   const tools = servers.map(name => `mcp__${name}__identify`).sort()
   // Full changes the model, not which connections it can use. Desktop names
   // claude.ai connectors by UUID, and the terminal names them claude.ai.
-  await chat(['/ollama off', 'before', '/ollama model fixture:cloud', 'after', '/clear', ...servers.map(name => 'read-once-' + name)],
+  await chat(['/ollama off', 'before', '/ollama model fixture:7b', 'after', '/clear', ...servers.map(name => 'read-once-' + name)],
     { tools: 'ReadMcpResourceTool', connectors: true })
-  assert.deepEqual([...new Set(routes())], ['Claude', 'fixture:cloud'])
+  assert.deepEqual([...new Set(routes())], ['Claude', 'fixture:7b'])
   for (const { body } of requests) {
     assert.deepEqual(body.tools.map(tool => tool.name).filter(name => name.startsWith('mcp__')).sort(), tools)
   }
@@ -287,15 +264,15 @@ async function testConnectors() {
 
 async function testAgentRefresh() {
   requests.length = 0
-  const session = await chat(['/ollama off', 'baseline', 'steady', '/ollama model before:cloud', '/ollama subagent', 'before',
-    '/reload-plugins', '/ollama model after:cloud', '/ollama subagent', 'after', '/reload-plugins', '/ollama off', 'off'],
+  const session = await chat(['/ollama off', 'baseline', 'steady', '/ollama model before:7b', '/ollama subagent', 'before',
+    '/reload-plugins', '/ollama model after:7b', '/ollama subagent', 'after', '/reload-plugins', '/ollama off', 'off'],
     { shortThreads: true })
-  await chat(['/ollama model resumed:cloud', '/ollama subagent', 'resumed'], { shortThreads: true, resume: session })
+  await chat(['/ollama model resumed:7b', '/ollama subagent', 'resumed'], { shortThreads: true, resume: session })
   const [original, steady, before, after, off, resumed] = requests.map(({ body }) => agent(body))
   if (requests[0].body.thread) assert.equal(steady, undefined)
   assert.deepEqual(off, original)
   for (const [tool, model] of [[before, 'before'], [after, 'after'], [resumed, 'resumed']]) {
-    assert.ok(tool.description.includes(`"${model}:cloud"`))
+    assert.ok(tool.description.includes(`"${model}:7b"`))
     assert.ok(tool.description.endsWith(original.description))
   }
 }
@@ -315,16 +292,16 @@ try {
   const routed = await chat(['first-ollama-turn'])
   await chat(['/ollama off'])
   await chat(['still-ollama'], { resume: routed, host: 'http://127.0.0.1:1' })
-  assert.deepEqual(routes(), ['kimi-k3.1-pro:cloud', 'kimi-k3.1-pro:cloud'])
+  assert.deepEqual(routes(), ['fixture:7b', 'fixture:7b'])
   requests.length = 0
 
   await testWebSearch()
   await testWebFetch()
   await testAutoMode()
   await testConnectors()
-  const parent = await chat(['/ollama off', 'one', '/reload-plugins', 'two', '/ollama model test:cloud',
+  const parent = await chat(['/ollama off', 'one', '/reload-plugins', 'two', '/ollama model test:7b',
     '/ollama subagent', 'delegate-once', '/ollama full', 'three', '/ollama off', 'four'])
-  assert.deepEqual(routes(), ['Claude', 'Claude', 'Claude', 'test:cloud', 'Claude', 'test:cloud', 'Claude'])
+  assert.deepEqual(routes(), ['Claude', 'Claude', 'Claude', 'test:7b', 'Claude', 'test:7b', 'Claude'])
 
   // Desktop resumes a copy of the transcript for both forks and side chats.
   const projects = join(home, '.claude', 'projects')
@@ -343,9 +320,10 @@ try {
   assert.deepEqual([...new Set(routes())], ['Claude'])
   requests.length = 0
   // Without a parent ID a side chat starts Off, even when new chats use Full.
-  await chat(['side', '/ollama model side:cloud', 'switch'], { resume: await copy(), side: true })
-  assert.deepEqual(routes(), ['Claude', 'side:cloud'])
+  await chat(['side', '/ollama model side:7b', 'switch'], { resume: await copy(), side: true })
+  assert.deepEqual(routes(), ['Claude', 'side:7b'])
   await testAgentRefresh()
+  assert.deepEqual(fetches, [])
   console.log('CLI routing passed')
 } finally {
   server.close()

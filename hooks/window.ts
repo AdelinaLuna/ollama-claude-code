@@ -36,7 +36,7 @@ export async function lookupWindow($: EngineInterface, connection: Connection, m
   if (!model) return { window: { model, endpoint: connection.base } }
   const [info, allocation, saved] = await Promise.all([
     showModel($, connection, model).catch(error => error instanceof Error ? error : new Error('Model lookup failed.')),
-    connection.base === 'https://ollama.com' || isCloudModel(model) ? undefined : runningContext($, connection, model).catch(() => undefined),
+    isCloudModel(model) ? undefined : runningContext($, connection, model).catch(() => undefined),
     requested === undefined ? $.store.get(overrideKey(connection, model)).catch(() => undefined) : requested,
   ])
   // Cached metadata is useful for display but cannot authorize a request.

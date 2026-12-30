@@ -25,26 +25,24 @@ function storage() {
   }
 }
 
-test('automatic models follow the mode until a specific model is chosen', async () => {
+test('a mode saved without a model leaves the model unset', async () => {
   const { engine, values } = storage()
-  expect(route(initial).worker).toBe('inkling-2-small:cloud')
-  expect(route(await savePreferences(engine, 'one', { mode: 'full' })).main).toBe('kimi-k3.1-pro:cloud')
-  expect(route(await savePreferences(engine, 'one', { enabled: false })).main).toBe('')
+  expect(route(await savePreferences(engine, 'one', { enabled: true, mode: 'full' }))).toMatchObject({ mode: 'full', main: '' })
   expect((await readDefaults(engine)).model).toBeNull()
   expect(values.has('preferences:one:model')).toBe(false)
 })
 
-test('choosing the suggested model pins it across mode changes and older sessions', async () => {
+test('choosing a model pins it across mode changes and older sessions', async () => {
   const { engine: $, values } = storage()
-  const kimi = 'kimi-k3.1-pro:cloud'
+  const chosenModel = 'qwen3.5:4b'
   await savePreferences($, 'one', { enabled: true, mode: 'full', fullEffort: 'max' })
   expect(values.get('preference-defaults-v1')).toEqual({ version: 1, value: { enabled: true, mode: 'full', full: '', subagent: '', fullEffort: 'max' } })
-  await savePreferences($, 'one', { model: kimi })
-  expect(values.get('preference-defaults-v1')).toEqual({ version: 1, value: { enabled: true, mode: 'full', full: kimi, subagent: kimi, fullEffort: 'max' } })
-  const chosen = { enabled: true, mode: 'full', model: kimi, fullEffort: 'max' }
+  await savePreferences($, 'one', { model: chosenModel })
+  expect(values.get('preference-defaults-v1')).toEqual({ version: 1, value: { enabled: true, mode: 'full', full: chosenModel, subagent: chosenModel, fullEffort: 'max' } })
+  const chosen = { enabled: true, mode: 'full', model: chosenModel, fullEffort: 'max' }
   expect(await readPreferences($, 'one')).toEqual(chosen)
   expect(await readDefaults($)).toEqual(chosen)
-  expect((await savePreferences($, 'next', { mode: 'subagent' })).model).toBe(kimi)
+  expect((await savePreferences($, 'next', { mode: 'subagent' })).model).toBe(chosenModel)
 })
 
 test('switching modes keeps the current model from older per-mode settings without writing on read', async () => {
@@ -67,14 +65,14 @@ test('switching modes keeps the current model from older per-mode settings witho
   expect((await readDefaults(engine)).model).toBe('shared-choice')
 })
 
-test('an older chat keeps its only saved model or follows its mode when both were empty', async () => {
+test('an older chat keeps its only saved model or has none when both were empty', async () => {
   const { engine, values } = storage()
   values.set('preferences:partial', { version: 1, value: { enabled: true, mode: 'full', full: ' ', subagent: 'only-choice' } })
   values.set('preferences:partial:full', { version: 1, value: '' })
   values.set('preferences:empty', { version: 1, value: { enabled: true, mode: 'full' } })
   expect((await readPreferences(engine, 'partial'))?.model).toBe('only-choice')
   expect(await readPreferences(engine, 'empty')).toMatchObject({ mode: 'full', model: null })
-  expect(route(await savePreferences(engine, 'empty', { mode: 'subagent' })).model).toBe('inkling-2-small:cloud')
+  expect(route(await savePreferences(engine, 'empty', { mode: 'subagent' })).model).toBe('')
 })
 
 test('concurrent edits preserve independent fields and publish only the last chat’s defaults', async () => {

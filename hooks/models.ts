@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { canonicalModel } from './catalog'
+import { canonicalModel, isCloudModel } from './catalog'
 import { cachedModels } from './discovery'
 import { getChat } from './runtime'
 
@@ -19,6 +19,7 @@ export async function allowNativeModel($: EngineInterface, url: string, model: s
 }
 
 async function isOllamaModel($: EngineInterface, candidate: string): Promise<boolean> {
+  if (isCloudModel(candidate)) return true
   const name = canonicalModel(candidate)
   const matches = (model: string) => canonicalModel(model) === name
   const view = await getChat($, 'cached')

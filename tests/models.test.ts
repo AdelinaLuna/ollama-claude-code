@@ -14,13 +14,13 @@ test('only the configured gateway can accept custom names and known Ollama model
   const engine = {
     session: { id: async () => 'guard' },
     env: { get: async (key: string) => key === 'ANTHROPIC_BASE_URL' ? gateway : undefined },
-    http: { fetch: async (url: string) => ({ ok: true, text: JSON.stringify({ models: url.startsWith(base) ? [{ name: 'cached:cloud' }] : [] }) }) },
+    http: { fetch: async (url: string) => ({ ok: true, text: JSON.stringify({ models: url.startsWith(base) ? [{ name: 'cached:7b' }] : [] }) }) },
     store: { get: async (key: string) => values.get(key) },
     state: { get: async () => ({ value: { shape: 'view-v2', value: { endpoint: base, models: [] } }, version: 0 }) },
   } as unknown as EngineInterface
-  await loadModels(engine, { base, key: '' })
-  for (const model of ['selected', 'old', 'old:latest', 'cached:cloud']) expect(await allowNativeModel(engine, gateway, model)).toBe(false)
-  for (const model of ['old:cloud', 'cached', 'claude-sonnet']) expect(await allowNativeModel(engine, gateway, model)).toBe(true)
+  await loadModels(engine, { base })
+  for (const model of ['selected', 'old', 'old:latest', 'cached:7b', 'unlisted:cloud']) expect(await allowNativeModel(engine, gateway, model)).toBe(false)
+  for (const model of ['old:7b', 'cached', 'claude-sonnet']) expect(await allowNativeModel(engine, gateway, model)).toBe(true)
   expect(await allowNativeModel(engine, native, 'unknown')).toBe(false)
   expect(await allowNativeModel(engine, native, 'claude-sonnet')).toBe(true)
   engine.env.get = async () => native
